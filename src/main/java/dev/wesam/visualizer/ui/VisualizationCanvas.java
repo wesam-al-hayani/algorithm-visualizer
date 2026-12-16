@@ -3,6 +3,7 @@ package dev.wesam.visualizer.ui;
 import dev.wesam.visualizer.model.AlgorithmStep;
 import java.util.List;
 import java.util.function.BiConsumer;
+import javafx.scene.AccessibleRole;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.layout.Region;
@@ -22,21 +23,31 @@ public final class VisualizationCanvas extends Region {
   private final Canvas canvas = new Canvas();
   private AlgorithmStep step;
   private BiConsumer<Integer, Integer> gridClickHandler;
+  private int lastDragRow = -1, lastDragColumn = -1;
 
   public VisualizationCanvas() {
     getChildren().add(canvas);
     widthProperty().addListener((o, a, b) -> redraw());
     heightProperty().addListener((o, a, b) -> redraw());
     setMinSize(360, 300);
-    canvas.setOnMouseClicked(
+    setAccessibleRole(AccessibleRole.IMAGE_VIEW);
+    setAccessibleText("Algorithm visualization canvas. Choose an algorithm and press Start.");
+    setFocusTraversable(true);
+    canvas.setOnMousePressed(event -> handleGridPointer(event.getX(), event.getY()));
+    canvas.setOnMouseDragged(event -> handleGridPointer(event.getX(), event.getY()));
+    canvas.setOnMouseReleased(
         event -> {
-          int[] cell = gridCellAt(event.getX(), event.getY());
-          if (cell != null && gridClickHandler != null) gridClickHandler.accept(cell[0], cell[1]);
+          lastDragRow = -1;
+          lastDragColumn = -1;
         });
   }
 
   public void show(AlgorithmStep value) {
     step = value;
+    setAccessibleText(
+        value == null
+            ? "No algorithm visualization is currently loaded."
+            : "Algorithm visualization: " + value.message() + ". " + value.details());
     redraw();
   }
 
@@ -46,6 +57,16 @@ public final class VisualizationCanvas extends Region {
 
   public void setOnGridCellClicked(BiConsumer<Integer, Integer> handler) {
     gridClickHandler = handler;
+  }
+
+  private void handleGridPointer(double x, double y) {
+    int[] cell = gridCellAt(x, y);
+    if (cell == null
+        || gridClickHandler == null
+        || cell[0] == lastDragRow && cell[1] == lastDragColumn) return;
+    lastDragRow = cell[0];
+    lastDragColumn = cell[1];
+    gridClickHandler.accept(cell[0], cell[1]);
   }
 
   @Override
@@ -82,12 +103,17 @@ public final class VisualizationCanvas extends Region {
       case GRAPH -> drawGraph(g, w, h);
       case TREE -> drawTree(g, w, h);
       case GRID -> drawGrid(g, w, h);
+      case CHART -> drawChart(g, w, h);
       case TABLE -> drawTable(g, w, h);
       case TEXT, SETS -> drawTiles(g, w, h);
     }
   }
 
   private void drawArray(GraphicsContext g, double w, double h) {
+    if (step.details().startsWith("comparison-arrays")) {
+      drawComparisonArrays(g, w, h);
+      return;
+    }
     List<Integer> a = step.values();
     if (a.isEmpty()) {
       drawCentered(g, w, h, "Empty input");
@@ -109,6 +135,62 @@ public final class VisualizationCanvas extends Region {
       g.setTextAlign(TextAlignment.CENTER);
       g.fillText(Integer.toString(a.get(i)), x + bar / 2, bottom + 18);
     }
+  }
+
+  private void drawComparisonArrays(GraphicsContext g, double w, double h) {
+    int series = detailInteger("series", 2), length = detailInteger("length", 0);
+    String[] names = detailValue("names").split("\\|", -1);
+    if (length <= 0 || series <= 0 || step.values().size() < series * length) {
+      drawCentered(g, w, h, "Invalid comparison frame");
+      return;
+    }
+    int panelColumns = series == 2 ? 2 : Math.min(3, series);
+    int panelRows = (int) Math.ceil(series / (double) panelColumns);
+    double gap = 14, panelWidth = (w - gap * (panelColumns + 1)) / panelColumns;
+    double panelHeight = (h - gap * (panelRows + 1)) / panelRows;
+    for (int item = 0; item < series; item++) {
+      int panelRow = item / panelColumns, panelColumn = item % panelColumns;
+      double left = gap + panelColumn * (panelWidth + gap);
+      double top = gap + panelRow * (panelHeight + gap);
+      g.setFill(PANEL);
+      g.fillRoundRect(left, top, panelWidth, panelHeight, 14, 14);
+      g.setFill(TEXT);
+      g.setTextAlign(TextAlignment.LEFT);
+      g.setFont(Font.font("System", FontWeight.SEMI_BOLD, 13));
+      g.fillText(
+          item < names.length ? names[item] : "Algorithm " + (item + 1), left + 12, top + 20);
+      int offset = item * length;
+      int max = 1;
+      for (int index = 0; index < length; index++)
+        max = Math.max(max, Math.abs(step.values().get(offset + index)));
+      double innerWidth = panelWidth - 24, barGap = 3;
+      double barWidth = Math.max(2, (innerWidth - barGap * (length - 1)) / length);
+      double baseline = top + panelHeight - 20;
+      double availableHeight = Math.max(12, panelHeight - 54);
+      for (int index = 0; index < length; index++) {
+        int global = offset + index;
+        double barHeight =
+            Math.max(3, Math.abs(step.values().get(global)) / (double) max * availableHeight);
+        double x = left + 12 + index * (barWidth + barGap);
+        g.setFill(color(global));
+        g.fillRoundRect(x, baseline - barHeight, barWidth, barHeight, 5, 5);
+      }
+    }
+  }
+
+  private int detailInteger(String key, int fallback) {
+    try {
+      return Integer.parseInt(detailValue(key));
+    } catch (NumberFormatException exception) {
+      return fallback;
+    }
+  }
+
+  private String detailValue(String key) {
+    String prefix = key + "=";
+    for (String line : step.details().split("\\R"))
+      if (line.startsWith(prefix)) return line.substring(prefix.length());
+    return "";
   }
 
   private void drawGraph(GraphicsContext g, double w, double h) {
@@ -238,7 +320,7 @@ public final class VisualizationCanvas extends Region {
     if (columns <= 0)
       columns = Math.max(1, (int) Math.ceil(Math.sqrt(Math.max(1, step.labels().size()))));
     int rows = (int) Math.ceil(step.labels().size() / (double) columns);
-    double cellW = Math.min(72, (w - 32) / columns),
+    double cellW = Math.min(116, (w - 32) / columns),
         cellH = Math.min(52, (h - 32) / Math.max(1, rows)),
         left = (w - cellW * columns) / 2,
         top = (h - cellH * rows) / 2;
@@ -249,8 +331,68 @@ public final class VisualizationCanvas extends Region {
       g.setFill(color(i));
       g.fillRoundRect(left + c * cellW + 2, top + r * cellH + 2, cellW - 4, cellH - 4, 8, 8);
       g.setFill(TEXT);
-      g.fillText(step.labels().get(i), left + (c + .5) * cellW, top + (r + .58) * cellH);
+      g.fillText(
+          step.labels().get(i),
+          left + (c + .5) * cellW,
+          top + (r + .58) * cellH,
+          Math.max(8, cellW - 8));
     }
+  }
+
+  private void drawChart(GraphicsContext g, double w, double h) {
+    int series = detailInteger("series", 2), points = detailInteger("points", 0);
+    String[] names = detailValue("names").split("\\|", -1);
+    if (series <= 0 || points < 2 || step.values().size() < series * points) {
+      drawCentered(g, w, h, "Invalid chart data");
+      return;
+    }
+    double left = 58, right = w - 28, top = 44, bottom = h - 52;
+    int maximum = step.values().stream().mapToInt(Math::abs).max().orElse(1);
+    maximum = Math.max(1, maximum);
+    g.setLineWidth(1);
+    g.setFont(Font.font(10));
+    g.setTextAlign(TextAlignment.RIGHT);
+    for (int tick = 0; tick <= 4; tick++) {
+      double y = bottom - (bottom - top) * tick / 4.0;
+      g.setStroke(Color.web("#33445f"));
+      g.strokeLine(left, y, right, y);
+      g.setFill(Color.web("#a9b7cc"));
+      g.fillText(Integer.toString(maximum * tick / 4), left - 7, y + 4);
+    }
+    Color[] colors = {ACTIVE, SECONDARY, COMPLETE, Color.web("#74b9ff")};
+    for (int line = 0; line < series; line++) {
+      g.setStroke(colors[line % colors.length]);
+      g.setFill(colors[line % colors.length]);
+      g.setLineWidth(2.5);
+      for (int point = 0; point < points; point++) {
+        int value = step.values().get(line * points + point);
+        double x = left + (right - left) * point / (points - 1.0);
+        double y = bottom - (bottom - top) * value / maximum;
+        if (point > 0) {
+          int previous = step.values().get(line * points + point - 1);
+          double previousX = left + (right - left) * (point - 1) / (points - 1.0);
+          double previousY = bottom - (bottom - top) * previous / maximum;
+          g.strokeLine(previousX, previousY, x, y);
+        }
+        g.fillOval(x - 3.5, y - 3.5, 7, 7);
+      }
+      g.setTextAlign(TextAlignment.LEFT);
+      String name = line < names.length ? names[line] : "Series " + (line + 1);
+      g.fillText(name, left + line * Math.max(120, (right - left) / series), 24);
+    }
+    g.setFill(TEXT);
+    g.setTextAlign(TextAlignment.CENTER);
+    g.setFont(Font.font(10));
+    int labelInterval = Math.max(1, (int) Math.ceil(points / 8.0));
+    for (int point = 0; point < points; point++) {
+      if (point % labelInterval != 0 && point != points - 1) continue;
+      double x = left + (right - left) * point / (points - 1.0);
+      String label =
+          point < step.labels().size() ? step.labels().get(point) : Integer.toString(point + 1);
+      g.fillText(label, x, bottom + 18);
+    }
+    String xLabel = detailValue("xlabel");
+    if (!xLabel.isBlank()) g.fillText(xLabel, (left + right) / 2, h - 12);
   }
 
   private void drawTiles(GraphicsContext g, double w, double h) {
